@@ -25,6 +25,9 @@ sweep/pod_template.json
 # rebuilt on first use
 explorer/cache/head_profiles.json
 
+# KPSA sensitivity atlas (sweep/kpsa_atlas.py)
+explorer/cache/kpsa_atlas.pt
+
 # experiment scripts
 scripts/
 

@@ -24,6 +24,13 @@ The R and J++ lens rows read the maps of [bubskee/qwen3.5-4b-r-jpp-lenses](https
   neurons with similar down-projection columns next to each other.
 - **list**: units ranked by word-cluster mass against random-direction controls; `lens` searches the steer, R and logit
   lenses for a token, `fires` runs your text through the model and filters neurons by activation.
+- **depends** (run tab, beside fires, once `explorer/cache/kpsa_atlas.pt` is built): neurons ranked by how much the
+  next token's loss at the chosen token depends on their own weights, i.e. each neuron's share of the squared gradient
+  norm of its gate and up rows and down column. A [KPSA](https://arxiv.org/abs/2610.12737) atlas estimates it from
+  the forward pass the run already makes, so every token of the text gets a ranking without a backward pass. `≥` keeps
+  neurons at least that many times their mean share on web text; the sign is the side the neuron's activation is on.
+  The share is unsigned: it says what the prediction leans on, not which way a push moves it. The agent's
+  `top_sensitive` tool reads the same atlas.
 - **neuron**: steered rollouts per prompt and dose, a three-column multi-turn steered chat (−, 0, +), lens and
   connections, a name, and where it fires on web text: its strongest FineFineWeb contexts per sign, each token shaded
   by the neuron's activation, and the domains it concentrates in.
@@ -69,6 +76,7 @@ and {free} × {+3}, plus one unsteered baseline per prompt.
 | `explorer/build_s_index.py` | `explorer/cache/s_index.npz`: each neuron's top S-lens (read side) tokens, both poles |
 | `explorer/build_rjpp_index.py` | `explorer/cache/r_index.npz`, `jpp_index.npz`: each neuron's top R- and J++-lens tokens, both poles (needs the R/J++ release in `explorer/cache/rjpp/`) |
 | `sweep/finefineweb.py` | `<out>/corpus.npz`, `urls.json`, `acts.npz`: a domain-balanced FineFineWeb sample (about 20M tokens over 66 domains) and every neuron's top contexts per sign and per-domain activation statistics; copy the three files to `explorer/cache/ffw/` |
+| `sweep/kpsa_atlas.py` | `explorer/cache/kpsa_atlas.pt`: the KPSA sensitivity atlas behind **depends**, from exact next-token-loss profiles of fineweb-edu contexts (one backward pass per batch); `--check k` reports how well it ranks k held-out contexts |
 | `sweep/capture_prefill.py` | `captures/<run>.mlp_in.npy`: MLP input at the last prompt token at the run's capture layers, steered |
 
 `research_log.md` holds the findings and reasoning; `NOTES.md` the source notes.

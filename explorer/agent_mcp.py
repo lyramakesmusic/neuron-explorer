@@ -146,6 +146,18 @@ TOOLS = [
                                                        "layers": {"type": "array", "items": {"type": "integer"}},
                                                        "chat": {"type": "boolean", "default": False}},
                      "required": ["text"]}},
+    {"name": "top_sensitive", "description": "Live: the neurons the next token's prediction at one token of a text "
+     "depends on most: each neuron's share of the next-token loss's sensitivity to its own weights (squared gradient norm "
+     "of its gate and up rows and down column), estimated by the KPSA sensitivity atlas from one forward pass. The token "
+     "is picked as in top_firing, default the last one (whose next token is the model's top prediction). lift = share "
+     "over the neuron's mean share on web text (a few neurons hold a large share on every token). Unsigned: it says what "
+     "the prediction depends on, not which way a push moves it; test with steer or logprobs. Errors when the atlas "
+     "(sweep/kpsa_atlas.py) has not been built.",
+     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "at": {"type": "integer", "description": "token index into the returned tokens (negative counts from the end); overrides token"}, "token": {"type": "string"},
+                                                       "limit": {"type": "integer", "default": 30},
+                                                       "layers": {"type": "array", "items": {"type": "integer"}},
+                                                       "chat": {"type": "boolean", "default": False}},
+                     "required": ["text"]}},
     {"name": "camera", "description": "Move the person's 3D view. mode 'home': the whole model. 'layer': look at one "
      "layer's neuron sheet face-on (give layer). 'neuron': fly close to one neuron (give layer and n; closeness 0.1 = very "
      "close, 0.5 = wide).",
@@ -612,6 +624,8 @@ def call(name, a):
         return post("/api/agent/steer", a, timeout=900)  # the first call may wait for the model to load
     if name == "top_firing":
         return post("/api/agent/fires", a, timeout=900)
+    if name == "top_sensitive":
+        return post("/api/agent/sensitive", a, timeout=900)
     if name == "logprobs":
         return post("/api/agent/logprobs", a, timeout=900)
     if name == "compare":

@@ -28,6 +28,7 @@ REFERENCE_TEXT = (
 
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 RJPP = os.path.join(CACHE, "rjpp")  # bubskee/qwen3.5-4b-r-jpp-lenses, downloaded here
+KPSA_ATLAS = os.path.join(CACHE, "kpsa_atlas.pt")  # sweep/kpsa_atlas.py
 
 
 def _locked(f):
@@ -64,6 +65,8 @@ class Runtime:
         self._capture_heads = None  # while set: each layer's query/key side and each head's write size, per token
         self.heads = None  # the last text's captures: {"T", "q", "writes"}, see full_activations(heads=True)
         self._lens_cache = {}
+        self._kpsa = None
+        self.hidden = None  # the last text's final hidden states: {"ids", "h" [T, hidden]}, for sensitivity()
 
     # ---------- loading ----------
     def ensure_loaded(self):
@@ -1073,10 +1076,57 @@ class Runtime:
             if heads:
                 self._capture_heads = {"q": {}, "writes": {}, "y": {}, "s": {}, "x": {}, "rms": {}}
             try:
-                self.lm(input_ids=torch.tensor([ids], device=self.dev), use_cache=False)
+                out = self.lm(input_ids=torch.tensor([ids], device=self.dev), use_cache=False)
+                self.hidden = {"ids": list(ids), "h": out.last_hidden_state[0]}
                 if heads:
                     self.heads = {"T": len(ids), "ids": list(ids), **self._capture_heads}
                 return torch.stack([self._capture_full[l] for l in sorted(self._capture_full)]).numpy()
             finally:
                 self._capture_full = None
                 self._capture_heads = None
+
+    # ---------- which neurons the next token depends on (KPSA) ----------
+    def kpsa(self):
+        """The sensitivity atlas built by sweep/kpsa_atlas.py, on the model's device; None until it exists."""
+        if self._kpsa is None and os.path.exists(KPSA_ATLAS):
+            self.ensure_loaded()
+            k = torch.load(KPSA_ATLAS, map_location="cpu")
+            self._kpsa = {**k, **{key: k[key].to(self.dev) for key in ("atlas", "prototypes", "mean")}}
+        return self._kpsa
+
+    @_locked
+    def sensitivity(self, ids, pos=None):
+        """How much the next token's loss at each token of `ids` depends on each neuron's own parameters (squared
+        gradient norm of its gate_proj and up_proj rows and down_proj column, as a share of all neurons), estimated by
+        the KPSA atlas from the final hidden states of the forward pass, with no backward pass. At the last token the
+        next token is the model's own top prediction. pos: a token index -> shares [L, N]; None -> each neuron's
+        largest share over the tokens and the token it is at, ([L, N], [L, N])."""
+        k = self.kpsa()
+        if self.hidden is None or self.hidden["ids"] != list(ids):
+            with torch.inference_mode():
+                h = self.lm(input_ids=torch.tensor([ids], device=self.dev), use_cache=False).last_hidden_state[0]
+            self.hidden = {"ids": list(ids), "h": h}
+        h = self.hidden["h"].float()
+        with torch.inference_mode():
+            nxt = torch.tensor(list(ids[1:]), dtype=torch.long, device=self.dev)
+            nxt = torch.cat([nxt, self.model.lm_head(h[-1:].to(self.lm.embed_tokens.weight.dtype)).argmax(-1)])
+            e = self.lm.embed_tokens.weight[nxt].float()
+            # the query embedding the atlas was built on: final hidden state joined with the next token's embedding
+            z = torch.cat([F.normalize(h, dim=-1), F.normalize(e, dim=-1)], -1) / 2 ** 0.5
+            if pos is not None:
+                z = z[pos:pos + 1]
+            log_r = -torch.cdist(z, k["prototypes"]).square() / (2 * k["bandwidth_sq"])
+            w = F.normalize(torch.exp(log_r - log_r.max(1, keepdim=True).values), dim=1).to(k["atlas"].dtype)
+            L, N = k["shape"]
+            best = at = None
+            for i in range(0, len(w), 64):
+                s = (w[i:i + 64] @ k["atlas"].T).float()
+                s = s / s.sum(1, keepdim=True).clamp_min(1e-30)
+                m, a = s.max(0)
+                if best is None:
+                    best, at = m, a + i
+                else:
+                    at = torch.where(m > best, a + i, at)
+                    best = torch.maximum(best, m)
+        best = best.view(L, N).cpu().numpy()
+        return best if pos is not None else (best, at.view(L, N).cpu().numpy())

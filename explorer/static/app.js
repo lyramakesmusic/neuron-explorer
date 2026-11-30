@@ -296,7 +296,7 @@ function syncPlaceholders() {
   $("#c-input").placeholder = state.chat.dir === "reads" ? t("chat.textToRead") : t("chat.who");
 }
 // fires: run text through the model once, then filter what fired without re-running
-state.inf = { text: null, pos: -1, sign: "both" };
+state.inf = { text: null, pos: -1, sign: "both", by: "act" };
 let qGen = 0;
 const stillWanted = (g, mode, q) => g === qGen && state.qMode === mode && $("#lens-q").value.trim() === q;
 async function runInfer(text, g) {
@@ -307,6 +307,8 @@ async function runInfer(text, g) {
     if (!stillWanted(g, "fires", text)) return;
     if (!r.ready) { $("#run-rows").innerHTML = `<li class="head">${esc(localizeStatus(state.statusText) || t("results.measuring"))}</li>`; return; }
     state.inf = { ...state.inf, text, pos: -1, tokens: r.tokens };
+    $("#inf-by").hidden = !r.sens;
+    if (!r.sens) state.inf.by = "act";
     $("#inf-toks").innerHTML = r.tokens.map((t, i) => `<button data-i="${r.pos[i]}">${esc(t)}</button>`).join("");
   }
   await inferView(g);
@@ -375,6 +377,11 @@ document.querySelectorAll("#inf-sign button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#inf-sign button").forEach(x => x.classList.toggle("on", x === b));
   inferView();
 });
+document.querySelectorAll("#inf-by button").forEach(b => b.onclick = () => {
+  state.inf.by = b.dataset.b;
+  document.querySelectorAll("#inf-by button").forEach(x => x.classList.toggle("on", x === b));
+  inferView();
+});
 let infTimer;
 for (const id of ["#inf-lo", "#inf-hi", "#inf-min", "#inf-q"]) $(id).addEventListener("input", () => { clearTimeout(infTimer); infTimer = setTimeout(inferView, 200); });
 let viewGen = 0;
@@ -382,7 +389,7 @@ async function inferView(g = qGen) {
   const f = state.inf, mine = ++viewGen;
   if (!f.text) return;
   const qs = new URLSearchParams({ pos: f.pos, sign: f.sign, lo: $("#inf-lo").value || 0, hi: $("#inf-hi").value || 99,
-    min: $("#inf-min").value || 0, q: $("#inf-q").value, limit: 300 });
+    min: $("#inf-min").value || 0, q: $("#inf-q").value, limit: 300, by: f.by });
   const r = await api(`/api/infer/view?${qs}`);
   if (mine !== viewGen || g !== qGen || state.qMode !== "fires") return;
   const marks = [];
@@ -397,7 +404,7 @@ async function inferView(g = qGen) {
     }
   }
   if (leftTab === "run") map.setMarks(marks.length > 40000 ? marks.sort((a, b) => b.w - a.w).slice(0, 40000) : marks);
-  fireResults = { ...r, fires: true, ready: true };
+  fireResults = { ...r, fires: true, sens: r.by === "sens", ready: true };
   renderResults(fireResults, $("#run-rows"));
 }
 function halfToFloat(h) {
@@ -517,10 +524,10 @@ function renderList() {
 function renderResults(r, ol) {
   if (!r.ready) { ol.innerHTML = `<li class="head">${esc(localizeStatus(state.statusText) || t("results.indexing"))}</li>`; return; }
   const rows = (r.results || []).map(x => `<li class="res${x.swept === false ? " unswept" : ""}" data-l="${x.layer}" data-n="${x.n}" data-kind="neuron">
-    <span class="n">L${x.layer} N${x.n}</span><span class="sg ${x.sign === "+" ? "up" : "down"}">${r.fires ? `${x.sign === "+" ? "" : "−"}${x.score.toFixed(1)}×` : `${x.sign === "+" ? "+" : "−"}${x.rank + 1}`}</span>
+    <span class="n">L${x.layer} N${x.n}</span><span class="sg ${x.sign === "+" ? "up" : "down"}">${r.sens ? `${x.sign === "+" ? "" : "−"}${(100 * x.score).toFixed(2)}%` : r.fires ? `${x.sign === "+" ? "" : "−"}${x.score.toFixed(1)}×` : `${x.sign === "+" ? "+" : "−"}${x.rank + 1}`}</span>
     <span class="w">${r.fires ? `<span class="tk">"${esc(x.token)}"</span>` : ""}${x.name ? `<b>${esc(x.name)}</b> ` : ""}${esc(x.lens.join(" "))}</span></li>`).join("");
   const total = r.total ?? 0;
-  const head = r.fires ? tp("results.pass", total, { total }) : tp("results.summary", total, { total, tokens: r.tokens ?? 0 });
+  const head = r.sens ? tp("results.passSens", total, { total }) : r.fires ? tp("results.pass", total, { total }) : tp("results.summary", total, { total, tokens: r.tokens ?? 0 });
   ol.innerHTML = `<li class="head">${head}</li>` + rows;
 }
 // a head chip marks its head on the map while hovered

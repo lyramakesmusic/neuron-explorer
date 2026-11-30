@@ -45,6 +45,9 @@ const en = {
   "list.fromLayer": "from layer",
   "list.toLayer": "to layer",
   "list.minScore": "minimum score",
+  "list.byAct": "fires",
+  "list.bySens": "depends",
+  "list.byTitle": "fires: activation over the neuron's typical extreme. depends: how much the next token's loss depends on the neuron's own weights (KPSA estimate, share of all neurons); ≥ then compares it with the neuron's mean share on web text",
   "list.lensHas": "lens has…",
   "list.lensFilter": "lens filter",
 
@@ -189,6 +192,8 @@ const en = {
   "results.measuring": "measuring neuron ranges",
   "results.pass_one": "1 neuron passes · score = activation ÷ its typical extreme",
   "results.pass_other": "{total} neurons pass · score = activation ÷ its typical extreme",
+  "results.passSens_one": "1 neuron passes · share of the next token's loss sensitivity to its weights (KPSA)",
+  "results.passSens_other": "{total} neurons pass · share of the next token's loss sensitivity to its weights (KPSA)",
   "results.summary_one": "1 neuron · {tokens} token(s)",
   "results.summary_other": "{total} neurons · {tokens} token(s)",
 
@@ -263,6 +268,9 @@ const zh = {
   "list.fromLayer": "起始层",
   "list.toLayer": "结束层",
   "list.minScore": "最低得分",
+  "list.byAct": "激活",
+  "list.bySens": "依赖",
+  "list.byTitle": "激活：激活值 ÷ 该神经元的典型极值。依赖：下一个 token 的损失在多大程度上依赖该神经元自身的权重（KPSA 估计，占全部神经元的份额）；此时 ≥ 与该神经元在网页文本上的平均份额相比",
   "list.lensHas": "透镜包含…",
   "list.lensFilter": "透镜筛选",
 
@@ -406,6 +414,8 @@ const zh = {
   "results.measuring": "正在测量神经元范围",
   "results.pass_one": "1 个神经元通过 · 得分 = 激活值 ÷ 其典型极值",
   "results.pass_other": "{total} 个神经元通过 · 得分 = 激活值 ÷ 其典型极值",
+  "results.passSens_one": "1 个神经元通过 · 下一个 token 的损失对其权重的敏感度份额（KPSA）",
+  "results.passSens_other": "{total} 个神经元通过 · 下一个 token 的损失对其权重的敏感度份额（KPSA）",
   "results.summary_one": "1 个神经元 · {tokens} 个 token",
   "results.summary_other": "{total} 个神经元 · {tokens} 个 token",
 

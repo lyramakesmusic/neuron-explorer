@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "sweep"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rank import compute_units  # noqa: E402
-from runtime import CACHE, MODEL, NO_MODEL, Runtime  # noqa: E402
+from runtime import CACHE, KPSA_ATLAS, MODEL, NO_MODEL, Runtime  # noqa: E402
 
 RUNS, STATS = os.path.join(ROOT, "runs"), os.path.join(ROOT, "stats")
 # the agent's neuronary.org tools (agent_mcp.py) read the person's token from here when set
@@ -419,14 +419,17 @@ async def infer(req: Request):
     _infer.clear()
     _infer.update(ids=ids, toks=[units[unit_of[i]][0] for i in range(len(ids))], acts=acts, score=score, units=units)
     # one chip per unit; clicking it selects the unit's last token (the one that completes the character)
-    return {"ready": True, "tokens": [u[0] for u in units], "pos": [u[1][-1] for u in units]}
+    return {"ready": True, "tokens": [u[0] for u in units], "pos": [u[1][-1] for u in units], "sens": rt.kpsa() is not None}
 
 
 @app.get("/api/infer/view")
 async def infer_view(pos: int = -1, sign: str = "both", lo: int = 0, hi: int = 99, min: float = 1.0, q: str = "",
-                     limit: int = 300):
+                     limit: int = 300, by: str = "act"):
     """Neurons passing the filters for the last inferred text. pos = token index, or -1 for the strongest token.
-    Returns the list plus every neuron's signed score at that position (base64 float16, layer-major) for the map."""
+    Returns the list plus every neuron's signed score at that position (base64 float16, layer-major) for the map.
+    by=sens ranks by the KPSA estimate of how much the next token's loss depends on the neuron instead (its share of
+    all neurons' sensitivity; `min` then applies to the share over the neuron's mean share on web text, and the sign
+    is the side its activation is on)."""
     if "score" not in _infer:
         return {"results": []}
     import base64
@@ -438,8 +441,16 @@ async def infer_view(pos: int = -1, sign: str = "both", lo: int = 0, hi: int = 9
     else:
         at = S.argmax(1) if sign == "+" else S.argmin(1) if sign == "-" else np.abs(S).argmax(1)  # [L, N]
         best = np.take_along_axis(S, at[:, None, :], 1)[:, 0, :]
+    sens = by == "sens" and rt.kpsa() is not None
+    if sens:
+        if pos >= 0:
+            share = await asyncio.to_thread(rt.sensitivity, _infer["ids"], pos)
+        else:
+            share, at = await asyncio.to_thread(rt.sensitivity, _infer["ids"])
+        lift = share / np.maximum(rt.kpsa()["mean"].view(share.shape).cpu().numpy(), 1e-30)
+        best = np.where(np.take_along_axis(A, at[:, None, :], 1)[:, 0, :] < 0, -share, share)
     view = best.copy()
-    keep = np.abs(best) >= min
+    keep = (lift if sens else np.abs(best)) >= min
     if sign == "+": keep &= best > 0
     if sign == "-": keep &= best < 0
     lay = np.arange(best.shape[0])[:, None]
@@ -452,6 +463,8 @@ async def infer_view(pos: int = -1, sign: str = "both", lo: int = 0, hi: int = 9
         lens_hit = np.where(best[..., None] >= 0, np.isin(idx["up"][:, :, :6], match), np.isin(idx["down"][:, :, :6], match)).any(-1)
         keep &= lens_hit
     view[~keep] = 0
+    if sens and keep.any():
+        view *= 4 / np.abs(view).max()  # the map's marks saturate at 4
     ls, ns = np.nonzero(keep)
     order = np.argsort(-np.abs(best[ls, ns]))[:limit]
     nm, res = names(), []
@@ -459,11 +472,11 @@ async def infer_view(pos: int = -1, sign: str = "both", lo: int = 0, hi: int = 9
         l, n = int(ls[o]), int(ns[o]); sg = "+" if best[l, n] > 0 else "-"
         lens = [vocab[k] for k in (idx["up"] if sg == "+" else idx["down"])[l, n, :6]] if idx is not None else []
         t = int(at[l, n])
-        res.append({"layer": l, "n": n, "sign": sg, "score": round(float(abs(best[l, n])), 2),
+        res.append({"layer": l, "n": n, "sign": sg, "score": float(abs(best[l, n])) if sens else round(float(abs(best[l, n])), 2),
                     "act": round(float(A[l, t, n]), 2), "token": toks[t], "pos": t,
-                    "name": nm.get(f"L{l}/N{n}", ""), "lens": lens})
+                    "name": nm.get(f"L{l}/N{n}", ""), "lens": lens, **({"lift": round(float(lift[l, n]), 2)} if sens else {})})
     blob = base64.b64encode(view.astype(np.float16).tobytes()).decode()
-    return {"results": res, "total": int(keep.sum()), "map": blob, "shape": list(view.shape)}
+    return {"results": res, "total": int(keep.sum()), "map": blob, "shape": list(view.shape), "by": "sens" if sens else "act"}
 
 
 def _heads_for_infer():
@@ -918,7 +931,7 @@ async def exemplars(request: Request, layer: int, n: int, k: int = 8, before: in
 def agent_overview():
     runs = layer_runs()
     return {"model": MODEL, "arch": ARCH, "layers_with_sweeps": sorted(runs),
-            "named_neurons": len(names()), "live_model": not NO_MODEL}
+            "named_neurons": len(names()), "live_model": not NO_MODEL, "sensitivity_atlas": os.path.exists(KPSA_ATLAS)}
 
 
 @app.get("/api/agent/names")
@@ -1219,6 +1232,44 @@ async def agent_fires(req: Request):
                     "steer": [v[t] for t in st["up" if sg == "+" else "down"][l, n, :6]]})
     return {"tokens": toks, "at": pos, "token": toks[pos],
             "note": "score = activation / the neuron's typical extreme on that side; 1 = as strong as its usual max",
+            "neurons": res}
+
+
+@app.post("/api/agent/sensitive")
+async def agent_sensitive(req: Request):
+    """For Claude: the neurons whose own parameters the next token's loss at one token of a text depends on most (the
+    KPSA atlas's estimate; one forward pass, no backward pass). Token picked as in agent_fires; the target is the text's
+    next token, or the model's top prediction at the last token."""
+    b = await req.json()
+    if off := _live_off():
+        return off
+    if rt.kpsa() is None:
+        return {"error": "no sensitivity atlas; download it (see the README) or build it with sweep/kpsa_atlas.py"}
+    ids, acts, _ = await score_text(b["text"], b.get("chat", False))
+    toks = [rt.tok.decode([i]) for i in ids]
+    want = b.get("token")
+    pos = int(b["at"]) % len(toks) if b.get("at") is not None else next((i for i, t in enumerate(toks) if want and want in t), len(toks) - 1)
+    share = await asyncio.to_thread(rt.sensitivity, ids, pos)
+    mean = rt.kpsa()["mean"].view(share.shape).cpu().numpy()
+    if b.get("layers"):
+        lo, hi = b["layers"]
+        share = share.copy(); share[:lo] = 0; share[hi + 1:] = 0
+    flat = np.argsort(-share.ravel())[: int(b.get("limit", 30))]
+    st = rt.steer_index() or rt.lens_index()
+    v, nm, N = rt.vocab_strings(), names(), share.shape[1]
+    nxt = toks[pos + 1] if pos + 1 < len(toks) else None
+    res = []
+    for i in flat:
+        l, n = int(i // N), int(i % N)
+        sg = "+" if acts[l, pos, n] >= 0 else "-"
+        res.append({"neuron": f"L{l} N{n}", "share": round(float(share[l, n]), 5),
+                    "lift": round(float(share[l, n] / max(mean[l, n], 1e-30)), 2), "pole": sg,
+                    "act": round(float(acts[l, pos, n]), 3), "name": nm.get(f"L{l}/N{n}") or None,
+                    "steer": [v[t] for t in st["up" if sg == "+" else "down"][l, n, :6]]})
+    return {"tokens": toks, "at": pos, "token": toks[pos], "next": nxt if nxt is not None else "(the model's top prediction)",
+            "note": "share = the neuron's share of the next token's loss sensitivity (squared gradient norm of its own "
+                    "parameters), estimated by the KPSA atlas; lift = share / its mean share on web text; pole = the "
+                    "side its activation is on. Unsigned: says which neurons the prediction depends on, not which way.",
             "neurons": res}
 
 

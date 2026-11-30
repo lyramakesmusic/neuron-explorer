@@ -1244,7 +1244,7 @@ async def agent_sensitive(req: Request):
     if off := _live_off():
         return off
     if rt.kpsa() is None:
-        return {"error": "no sensitivity atlas; build it with sweep/kpsa_atlas.py"}
+        return {"error": "no sensitivity atlas; download it (see the README) or build it with sweep/kpsa_atlas.py"}
     ids, acts, _ = await score_text(b["text"], b.get("chat", False))
     toks = [rt.tok.decode([i]) for i in ids]
     want = b.get("token")

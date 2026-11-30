@@ -24,13 +24,15 @@ The R and J++ lens rows read the maps of [bubskee/qwen3.5-4b-r-jpp-lenses](https
   neurons with similar down-projection columns next to each other.
 - **list**: units ranked by word-cluster mass against random-direction controls; `lens` searches the steer, R and logit
   lenses for a token, `fires` runs your text through the model and filters neurons by activation.
-- **depends** (run tab, beside fires, once `explorer/cache/kpsa_atlas.pt` is built): neurons ranked by how much the
+- **depends** (run tab, beside fires, once `explorer/cache/kpsa_atlas.pt` exists): neurons ranked by how much the
   next token's loss at the chosen token depends on their own weights, i.e. each neuron's share of the squared gradient
   norm of its gate and up rows and down column. A [KPSA](https://arxiv.org/abs/2610.12737) atlas estimates it from
   the forward pass the run already makes, so every token of the text gets a ranking without a backward pass. `≥` keeps
   neurons at least that many times their mean share on web text; the sign is the side the neuron's activation is on.
   The share is unsigned: it says what the prediction leans on, not which way a push moves it. The agent's
-  `top_sensitive` tool reads the same atlas.
+  `top_sensitive` tool reads the same atlas. Download it (314 MB) or build it with `sweep/kpsa_atlas.py`:
+
+      hf download Axym-Labs/qwen3.5-4b-kpsa-atlas kpsa_atlas.pt --local-dir explorer/cache
 - **neuron**: steered rollouts per prompt and dose, a three-column multi-turn steered chat (−, 0, +), lens and
   connections, a name, and where it fires on web text: its strongest FineFineWeb contexts per sign, each token shaded
   by the neuron's activation, and the domains it concentrates in.

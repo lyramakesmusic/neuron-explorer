@@ -27,6 +27,10 @@ The R and J++ lens rows read the maps of [bubskee/qwen3.5-4b-r-jpp-lenses](https
 - **neuron**: steered rollouts per prompt and dose, a three-column multi-turn steered chat (−, 0, +), lens and
   connections, a name, and where it fires on web text: its strongest FineFineWeb contexts per sign, each token shaded
   by the neuron's activation, and the domains it concentrates in.
+- **microscope** (neuron-panel tab, read-only): exports any Qwen3.5-4B neuron's `(w_gate, w_up)` rows as an FP16 SwiGLU
+  cartridge (8 KiB/neuron at `d = 2048`) and folds a closed-form Plato's Key (`explorer/cache/microscope/<target_id>/`,
+  fitted with `sweep/fit_microscope.py`) directly into target space so zero donor weights are needed at runtime. Scores
+  text per token with finite-sample benign quantile calibration (`method='higher'`) and Anchor Support diagnostics.
 - **embeddings**: UMAP of a layer's rollouts, coloured by neuron, prompt, dose or kind.
 - **language**: the interface follows the browser language on first visit; the menu at the right of the header
   switches between English and Simplified Chinese (the choice is kept in this browser). Translations live in
@@ -66,6 +70,7 @@ and {free} × {+3}, plus one unsteered baseline per prompt.
 | `explorer/build_layout.py` | `explorer/cache/layout_writes.npz` |
 | `explorer/build_connections.py` | `explorer/cache/connections.npz`: each neuron's 24 strongest direct-path links up and down |
 | `sweep/fit_input_lens.py` | `S.pt`: the fitted input map S_L (token embeddings to the residual each MLP reads, layers 0–31), RelP rules of safety-research/jpp_lens; shards over prompts, merged by `num_prompts`; copy to `explorer/cache/slens/S.pt` |
+| `sweep/fit_microscope.py` | `explorer/cache/microscope/<target_id>/`: closed-form Ridge (GCV/LOO) or Procrustes Plato's Key from any HF target model to Qwen3.5-4B on unlabeled prompts, held-out CKA / R² / SwiGLU QMD Pearson r, Anchor Support report, and optional folded FP16 cartridges |
 | `explorer/build_s_index.py` | `explorer/cache/s_index.npz`: each neuron's top S-lens (read side) tokens, both poles |
 | `explorer/build_rjpp_index.py` | `explorer/cache/r_index.npz`, `jpp_index.npz`: each neuron's top R- and J++-lens tokens, both poles (needs the R/J++ release in `explorer/cache/rjpp/`) |
 | `sweep/finefineweb.py` | `<out>/corpus.npz`, `urls.json`, `acts.npz`: a domain-balanced FineFineWeb sample (about 20M tokens over 66 domains) and every neuron's top contexts per sign and per-domain activation statistics; copy the three files to `explorer/cache/ffw/` |

@@ -1,6 +1,6 @@
 import { createMap } from "./map3d.js?v=78";
 import { createScatter } from "./scatter.js?v=39";
-import { t, tp, initI18n, applyTranslations, getLang, localizeError } from "./i18n.js?v=4";
+import { t, tp, initI18n, applyTranslations, getLang, localizeError } from "./i18n.js?v=5";
 
 const $ = s => document.querySelector(s);
 const api = async (p, body) => {
@@ -619,14 +619,15 @@ function setTab(t) {
   focusEl.classList.toggle("on-claude", t === "claude");
   tabBtn(t).classList.remove("fresh");
   if (t === "claude") { const th = $("#a-thread"); th.scrollTop = th.scrollHeight; }
+  if (t === "microscope") { ensureMicroscopeTargets(); renderMicroscope(); }
 }
 // a tab that changed while another was showing gets a dot until opened
 function markFresh(t) { if (curTab() !== t) tabBtn(t).classList.add("fresh"); }
-// neuron tabs show while a neuron is open (Chat for real neurons only); Claude always
+// neuron tabs show while a neuron is open (Chat / Microscope for real neurons only); Claude always
 function syncTabs() {
   const f = state.focus?.kind === "head" ? null : state.focus;
   for (const t of ["examples", "details"]) tabBtn(t).style.display = f ? "" : "none";
-  tabBtn("chat").style.display = f && f.kind === "neuron" ? "" : "none";
+  for (const t of ["chat", "microscope"]) tabBtn(t).style.display = f && f.kind === "neuron" ? "" : "none";
   if (tabBtn(curTab()).style.display === "none") setTab(f ? "examples" : "claude");
 }
 function openClaude() {
@@ -650,6 +651,7 @@ async function openNeuron(layer, n, kind = "neuron", push = true, fly = true) {
   $("#f-name").disabled = kind !== "neuron";
   $("#tab-examples").innerHTML = ""; $("#tab-details").innerHTML = "";
   state.thread = []; renderThread(); $("#c-reads").innerHTML = ""; $("#c-lens").innerHTML = "";
+  resetMicroscopeForNeuron();
   syncTabs();
   if (layer !== state.layer) await setLayer(layer);
   if (!isFocus(layer, n, kind)) return;
@@ -974,6 +976,165 @@ async function runReads(f, text) {
     return `<span style="background:${c}" title="${u.pieces.map(v => v.toFixed(3)).join(" · ")}">${esc(u.text)}</span>`;
   }).join("");
 }
+
+// ---------- microscope (read-only cross-model SwiGLU cartridge) ----------
+const ms = { loaded: false, targets: [], donorCarts: [], targetId: "_donor", pole: "+", lastExport: null, lastScore: null, busy: false };
+function resetMicroscopeForNeuron() {
+  ms.lastExport = null;
+  ms.lastScore = null;
+  const f = state.focus;
+  if (f?.kind === "neuron" && ms.targets.length) {
+    const match = ms.targets.find(x => x.donor_layer === f.layer);
+    if (match && ms.targetId === "_donor") ms.targetId = match.target_id;
+  }
+  renderMicroscope();
+}
+async function loadMicroscopeTargets(force = false) {
+  if (ms.loaded && !force) return;
+  try {
+    const r = await api("/api/microscope/targets");
+    ms.loaded = true;
+    ms.targets = r.targets || [];
+    ms.donorCarts = r.donor_cartridges || [];
+    const ids = ["_donor", ...ms.targets.map(x => x.target_id)];
+    if (!ids.includes(ms.targetId)) {
+      const f = state.focus;
+      const match = f?.kind === "neuron" ? ms.targets.find(x => x.donor_layer === f.layer) : null;
+      ms.targetId = match ? match.target_id : (ms.targets[0]?.target_id || "_donor");
+    }
+    renderMicroscope();
+  } catch (err) {
+    markError($("#ms-info"), err.message);
+  }
+}
+function ensureMicroscopeTargets() { loadMicroscopeTargets(false); }
+function supportLabel(status) {
+  const key = status === "strong" ? "microscope.supportStrong" : status === "moderate" ? "microscope.supportModerate" : "microscope.supportWeak";
+  return t(key);
+}
+function renderMicroscope() {
+  const f = state.focus;
+  const refEl = $("#ms-neuron-ref");
+  if (refEl) refEl.textContent = f && f.kind === "neuron" ? `L${f.layer} N${f.n}` : "";
+  const sel = $("#ms-target");
+  if (sel) {
+    const opts = [
+      ...ms.targets.map(x => {
+        const cka = x.metrics?.val_cka != null ? ` · CKA ${x.metrics.val_cka.toFixed(2)}` : "";
+        return `<option value="${esc(x.target_id)}">${esc(x.target_id)} (L${x.donor_layer}→L${x.target_layer}${cka})</option>`;
+      }),
+      `<option value="_donor">${esc(t("microscope.donorOption"))}</option>`,
+    ];
+    sel.innerHTML = opts.join("");
+    sel.value = ms.targetId;
+  }
+  const curTarget = ms.targets.find(x => x.target_id === ms.targetId) || null;
+  const infoEl = $("#ms-info");
+  if (infoEl) {
+    if (!ms.targets.length && ms.targetId === "_donor") {
+      const l = f?.kind === "neuron" ? f.layer : 22;
+      infoEl.innerHTML = `<div>${esc(t("microscope.empty"))}</div><div class="mono" style="margin-top:4px"><code>python sweep/fit_microscope.py --target &lt;hf-model&gt; --donor-layer ${l}</code></div>`;
+    } else if (curTarget) {
+      const sup = curTarget.anchor_support || {};
+      const st = sup.status || "moderate";
+      const qmd = curTarget.metrics?.qmd_eval?.qmd_swiglu_pearson_r?.median;
+      const items = [
+        `${curTarget.method}`,
+        `L${curTarget.donor_layer}→L${curTarget.target_layer}`,
+        `d=${curTarget.d_tgt}`,
+        curTarget.metrics?.val_cka != null ? `CKA ${curTarget.metrics.val_cka.toFixed(3)}` : null,
+        curTarget.metrics?.val_r2 != null ? `R² ${curTarget.metrics.val_r2.toFixed(3)}` : null,
+        qmd != null ? `QMD r ${qmd.toFixed(3)}` : null,
+      ].filter(Boolean);
+      const mismatch = f?.kind === "neuron" && f.layer !== curTarget.donor_layer
+        ? `<div class="ms-warn">${esc(t("microscope.layerMismatch", { keyLayer: curTarget.donor_layer, layer: f.layer }))}</div>` : "";
+      const warns = (sup.warnings || []).map(w => `<div class="ms-warn">${esc(w)}</div>`).join("");
+      infoEl.innerHTML = `<div class="ms-meta">${items.map(s => `<span>${esc(s)}</span>`).join("")}<span class="ms-sup ${esc(st)}">${esc(t("microscope.anchorSupport", { status: supportLabel(st) }))}</span></div>${mismatch}${warns}`;
+    } else {
+      infoEl.innerHTML = "";
+    }
+  }
+  const cartEl = $("#ms-cart");
+  if (cartEl) {
+    const savedCart = curTarget?.cartridges?.find(c => c.donor_layer === f?.layer && (c.neurons || []).includes(f?.n));
+    const c = ms.lastExport || (savedCart ? { bytes_per_neuron: savedCart.bytes_per_neuron, folded: true, calibration: savedCart.calibration } : null);
+    if (c) {
+      const kib = ((c.bytes_per_neuron || 0) / 1024).toFixed(1);
+      const mode = c.folded ? t("microscope.modeFolded") : t("microscope.modeDonor");
+      const thrNote = c.calibration?.threshold != null ? ` · thr=${c.calibration.threshold}` : "";
+      cartEl.textContent = t("microscope.cartridgeSaved", { kib, mode }) + thrNote;
+    } else {
+      cartEl.textContent = "";
+    }
+  }
+  renderMicroscopeScore();
+}
+function renderMicroscopeScore() {
+  const statsEl = $("#ms-stats"), readsEl = $("#ms-reads");
+  if (!statsEl || !readsEl) return;
+  const r = ms.lastScore;
+  if (!r) { statsEl.innerHTML = ""; readsEl.innerHTML = ""; return; }
+  const peakVal = r.peak_index >= 0 && r.units?.[r.peak_index] ? r.units[r.peak_index].act : r.max_act;
+  const parts = [
+    { text: t("microscope.peak", { tok: JSON.stringify(r.peak_token), val: peakVal.toFixed(3) }) },
+    { text: `max ${r.max_act.toFixed(3)} · min ${r.min_act.toFixed(3)}` },
+    { text: t("microscope.latency", { us: r.score_us.toFixed(1) }) },
+    { text: `${(r.bytes_per_neuron / 1024).toFixed(1)} KiB` },
+  ];
+  if (r.threshold != null) {
+    parts.push({
+      text: t(r.triggered ? "microscope.triggered" : "microscope.belowThreshold", { thr: r.threshold }),
+      cls: r.triggered ? "hit" : "",
+    });
+  }
+  statsEl.innerHTML = parts.map(p => `<span${p.cls ? ` class="${p.cls}"` : ""}>${esc(p.text)}</span>`).join("");
+  const m = Math.max(1e-6, ...(r.units || []).map(u => Math.abs(u.act)));
+  readsEl.innerHTML = (r.units || []).map(u => {
+    const a = u.act / m, c = a >= 0 ? `rgba(255,181,71,${(a * 0.85).toFixed(3)})` : `rgba(255,79,154,${(-a * 0.85).toFixed(3)})`;
+    return `<span class="${u.above ? "hit" : ""}" style="background:${c}" title="${u.act.toFixed(4)} (${u.regime})">${esc(u.text)}</span>`;
+  }).join("");
+}
+$("#ms-target")?.addEventListener("change", e => { ms.targetId = e.target.value; ms.lastExport = null; ms.lastScore = null; renderMicroscope(); });
+$("#ms-refresh")?.addEventListener("click", () => loadMicroscopeTargets(true));
+document.querySelectorAll("#ms-pole button").forEach(b => b.onclick = () => {
+  ms.pole = b.dataset.p;
+  document.querySelectorAll("#ms-pole button").forEach(x => x.classList.toggle("on", x === b));
+});
+$("#ms-export")?.addEventListener("click", async () => {
+  const f = state.focus; if (!f || f.kind !== "neuron" || ms.busy) return;
+  ms.busy = true; $("#ms-export").textContent = t("microscope.exporting");
+  try {
+    const body = { layer: f.layer, n: f.n, ...(ms.targetId !== "_donor" ? { target_id: ms.targetId } : {}) };
+    ms.lastExport = await api("/api/microscope/export", body);
+    await loadMicroscopeTargets(true);
+    renderMicroscope();
+  } catch (err) {
+    markError($("#ms-cart"), err.message);
+  } finally {
+    ms.busy = false; $("#ms-export").textContent = t("microscope.export");
+  }
+});
+$("#ms-form")?.addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = state.focus; if (!f || f.kind !== "neuron" || ms.busy) return;
+  const text = $("#ms-input").value.trim();
+  if (!text) return;
+  ms.busy = true; $("#ms-go").textContent = t("microscope.scoring");
+  try {
+    const thrVal = $("#ms-thr").value.trim();
+    const body = {
+      layer: f.layer, n: f.n, text, pole: ms.pole, chat: $("#ms-chat").checked,
+      ...(ms.targetId !== "_donor" ? { target_id: ms.targetId } : {}),
+      ...(thrVal !== "" && Number.isFinite(+thrVal) ? { threshold: +thrVal } : {}),
+    };
+    ms.lastScore = await api("/api/microscope/score", body);
+    renderMicroscopeScore();
+  } catch (err) {
+    markError($("#ms-reads"), err.message);
+  } finally {
+    ms.busy = false; $("#ms-go").textContent = t("microscope.score");
+  }
+});
 
 // ---------- status ----------
 // keeps polling (slowly once ready), so a server restart or a one-off error message clears itself
@@ -1459,6 +1620,7 @@ function relabel() {
   relabelErrors();
   if (agent.pending.length) renderPending();
   if (pastStash !== null) renderPastList();
+  renderMicroscope();
 }
 document.addEventListener("i18nchange", relabel);
 syncPlaceholders();

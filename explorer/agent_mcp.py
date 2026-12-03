@@ -166,8 +166,8 @@ TOOLS = [
      "matching neurons listed and can click them.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
     {"name": "open_tab", "description": "Switch the open neuron's panel to a tab: examples (sweep rollouts), chat (the "
-     "person's own steered chat) or details (lenses and connections).",
-     "inputSchema": {"type": "object", "properties": {"tab": {"type": "string", "enum": ["examples", "chat", "details"]}},
+     "person's own steered chat), details (lenses and connections) or microscope (read-only cross-model SwiGLU cartridge).",
+     "inputSchema": {"type": "object", "properties": {"tab": {"type": "string", "enum": ["examples", "chat", "details", "microscope"]}},
                      "required": ["tab"]}},
     {"name": "select_neuron", "description": "Open a neuron in the explorer: its panel, and its connection web on the map.",
      "inputSchema": {"type": "object", "properties": LN, "required": ["layer", "n"]}},
@@ -266,6 +266,38 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"neurons": {"type": "array", "items": {
          "type": "object", "properties": {**LN, "sign": {"type": "string", "enum": ["+", "-"]}},
          "required": ["layer", "n"]}}}, "required": ["neurons"]}},
+    {"name": "microscope_list_targets", "description": "List fitted read-only Neuron Microscope targets (Plato's Keys) "
+     "cached under explorer/cache/microscope/, with held-out CKA, R^2, SwiGLU QMD Pearson r, Anchor Support diagnostics, "
+     "and exported FP16 cartridges. Empty when no target keys have been fitted yet.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "microscope_export_cartridge", "description": "Export a Qwen3.5-4B neuron's (w_gate, w_up) rows as a compact "
+     "FP16 SwiGLUCartridge (2*d*2 bytes/neuron, 8 KiB at d=2048). Pass target_id to fold the target's Plato's Key W directly "
+     "into target space so zero Qwen3.5-4B donor weights are needed at runtime. Read-only.",
+     "inputSchema": {"type": "object", "properties": {**LN, "target_id": {"type": "string", "description": "optional fitted target_id to fold W into target space"}},
+                     "required": ["layer", "n"]}},
+    {"name": "microscope_score_text", "description": "Read-only: score text through a Neuron Microscope cartridge on a "
+     "fitted foreign target model (target_id) or the Qwen3.5-4B donor. Computes silu(h @ W_gate_tgt + b_gate) * (h @ W_up_tgt + b_up) "
+     "per token without mutating activations, returning token units, peak token, microsecond scoring latency, Anchor Support, "
+     "and threshold trigger status when calibrated.",
+     "inputSchema": {"type": "object", "properties": {
+         **LN, "text": {"type": "string"},
+         "target_id": {"type": "string", "description": "fitted target_id from microscope_list_targets (omit for donor)"},
+         "chat": {"type": "boolean", "default": False},
+         "pole": {"type": "string", "enum": ["+", "-"], "default": "+"},
+         "threshold": {"type": "number", "description": "optional override threshold; defaults to saved calibration if any"}},
+                     "required": ["layer", "n", "text"]}},
+    {"name": "microscope_calibrate_threshold", "description": "Calibrate a finite-sample benign quantile threshold "
+     "(method='higher') for a read-only neuron microscope from either pre-computed benign scores or benign texts. Reports "
+     "threshold, conformal finite-sample FPR bound, and sample-size / threshold-drift guidance.",
+     "inputSchema": {"type": "object", "properties": {
+         **LN, "target_id": {"type": "string"},
+         "scores": {"type": "array", "items": {"type": "number"}, "description": "benign baseline scores"},
+         "texts": {"type": "array", "items": {"type": "string"}, "description": "benign texts to score when scores is omitted"},
+         "alpha": {"type": "number", "default": 0.01, "description": "target false-positive rate in (0, 1)"},
+         "pole": {"type": "string", "enum": ["+", "-"], "default": "+"},
+         "chat": {"type": "boolean", "default": False},
+         "save": {"type": "boolean", "default": True}},
+                     "required": ["layer", "n"]}},
 ]
 
 
@@ -625,6 +657,14 @@ def call(name, a):
         return post("/api/agent/ui", {"chat": CHAT, "action": "select", "layer": a["layer"], "n": a["n"]})
     if name == "highlight_neurons":
         return post("/api/agent/ui", {"chat": CHAT, "action": "highlight", "neurons": a["neurons"]})
+    if name == "microscope_list_targets":
+        return get("/api/microscope/targets")
+    if name == "microscope_export_cartridge":
+        return post("/api/microscope/export", a, timeout=900)
+    if name == "microscope_score_text":
+        return post("/api/microscope/score", a, timeout=900)
+    if name == "microscope_calibrate_threshold":
+        return post("/api/microscope/calibrate", a, timeout=900)
     raise ValueError(f"unknown tool {name}")
 
 

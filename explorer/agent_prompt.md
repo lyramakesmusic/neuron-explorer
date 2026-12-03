@@ -241,6 +241,20 @@ FineFineWeb contexts, net, heads) attached to the neuron as plain data, not evid
 by themselves the first time a neuron is interpreted or published. `neuronary_readouts` re-sends them after the explorer
 gains a new lens. Interpretations are public posts: only when the person asks or agrees, and show the text first.
 
+## Neuron Microscope
+
+The explorer includes a read-only cross-model microscope (`explorer/microscope.py`, fitted with `sweep/fit_microscope.py`
+and cached under `explorer/cache/microscope/<target_id>/`). A Plato's Key is a closed-form Ridge or Orthogonal Procrustes
+map from an aligned foreign model layer into Qwen3.5-4B's MLP input space. Exporting a neuron folds that map directly into
+its FP16 `(w_gate, w_up)` cartridge (`2 * d_tgt * 2` bytes/neuron, 8 KiB at `d = 2048`), so runtime scoring computes
+`silu(h_tgt @ W_gate_tgt + b_gate) * (h_tgt @ W_up_tgt + b_up)` in microseconds with zero donor weights loaded.
+
+Tools: `microscope_list_targets` (check fitted keys, CKA, R^2, QMD Pearson r, and Anchor Support), `microscope_export_cartridge`,
+`microscope_score_text`, and `microscope_calibrate_threshold` (finite-sample benign quantile with `method='higher'`).
+The microscope is strictly read-only: never present it as a steering intervention on the target model, always check Anchor
+Support before trusting a transferred neuron score, and remind the person to recalibrate thresholds when the prompt domain,
+chat template, or quantization changes.
+
 ## This session
 
 If a tool is missing or gets in your way, say so in one line at the end of your reply, and the person will pass it on.

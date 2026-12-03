@@ -348,3 +348,38 @@ tr.con .logit .tok { font-size: 10.5px; }
 .ex .ctx .v { flex: none; width: 34px; text-align: right; font: 10.5px var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; }
 .ex .lrow { margin-top: 6px; }
 .ex .chip { cursor: default; } .ex .chip:hover { background: var(--raise); }
+
+/* microscope tab (read-only cross-model SwiGLU cartridge) */
+#tab-microscope.on { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 12px; gap: 10px; }
+.ms-head { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.ms-badge { font-size: 11px; color: var(--link); background: rgba(56, 200, 255, 0.12); border-radius: 3px; padding: 2px 7px; letter-spacing: 0.01em; }
+.ms-controls { display: flex; gap: 8px; align-items: center; }
+#ms-target { flex: 1; min-width: 0; font-size: 12.5px; }
+.ms-btn { background: var(--raise); border-radius: 4px; padding: 5px 10px; font-size: 12.5px; white-space: nowrap; }
+.ms-btn:hover { background: rgba(255, 255, 255, 0.12); }
+#ms-refresh { padding: 4px 6px; font-size: 14px; }
+#ms-refresh:hover { color: var(--ink); }
+.ms-info, .ms-cart { font-size: 12px; line-height: 1.5; color: var(--dim); background: var(--raise); border-radius: 4px; padding: 8px 10px; }
+.ms-info:empty, .ms-cart:empty { display: none; }
+.ms-info code, .ms-cart code { font: 11.5px var(--mono); color: var(--ink); }
+.ms-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; font: 11.5px var(--mono); color: var(--ink); }
+.ms-sup { display: inline-block; padding: 0 5px; border-radius: 3px; font: 11px var(--mono); }
+.ms-sup.strong { color: #73ff8c; background: rgba(115, 255, 140, 0.12); }
+.ms-sup.moderate { color: var(--up); background: rgba(255, 181, 71, 0.14); }
+.ms-sup.weak { color: var(--down); background: rgba(255, 79, 154, 0.14); }
+.ms-warn { color: var(--up); font-size: 11.5px; margin-top: 4px; }
+.ms-stats { font-size: 11.5px; display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.ms-stats:empty { display: none; }
+.ms-stats .hit { color: var(--up); }
+#ms-reads { flex: 1; min-height: 60px; overflow-y: auto; line-height: 2; font-size: 14px; }
+#ms-reads span { padding: 2px 1px; border-radius: 2px; white-space: pre-wrap; }
+#ms-reads span.hit { box-shadow: inset 0 -2px 0 var(--sel); }
+#ms-form { display: block; margin-top: auto; }
+#ms-form .ms-opts { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; font-size: 12px; }
+#ms-form .ms-opts label { display: inline-flex; gap: 4px; align-items: center; }
+#ms-thr { width: 7.5em; font-size: 12px; padding: 4px 7px; }
+#ms-form .row { display: flex; gap: 8px; }
+#ms-input { flex: 1; padding: 8px 10px; }
+#ms-go { background: var(--raise); padding: 0 16px; border-radius: 4px; min-width: 64px; }
+#ms-go:hover { background: rgba(255, 255, 255, 0.12); }
+.ms-note { font-size: 11px; line-height: 1.4; color: var(--faint); }

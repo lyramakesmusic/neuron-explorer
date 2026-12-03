@@ -22,6 +22,16 @@ sys.path.insert(0, os.path.join(ROOT, "sweep"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rank import compute_units  # noqa: E402
 from runtime import CACHE, MODEL, NO_MODEL, Runtime  # noqa: E402
+from microscope import (  # noqa: E402
+    DONOR_ID,
+    MICROSCOPE_DIR,
+    READ_ONLY_NOTE,
+    THRESHOLD_DRIFT_NOTE,
+    MicroscopeStore,
+    NeuronMicroscope,
+    calibrate_benign_threshold,
+    sanitize_target_id,
+)
 
 RUNS, STATS = os.path.join(ROOT, "runs"), os.path.join(ROOT, "stats")
 # the agent's neuronary.org tools (agent_mcp.py) read the person's token from here when set
@@ -63,6 +73,7 @@ async def no_store(request, call_next):
     return resp
 
 rt = Runtime(STATS)
+microscope_store = MicroscopeStore(MICROSCOPE_DIR)
 _cache = {}
 
 
@@ -1899,6 +1910,340 @@ async def _reap_chats():
 @app.on_event("startup")
 async def _start_reaper():
     asyncio.create_task(_reap_chats())
+
+
+# ---------- neuron microscope (read-only cross-model projection) ----------
+
+MICROSCOPE_MAX_TEXT_CHARS = 32_768
+MICROSCOPE_MAX_HIDDEN_TOKENS = 2048
+MICROSCOPE_MAX_CALIBRATE_TEXTS = 512
+MICROSCOPE_MAX_CALIBRATE_SCORES = 100_000
+
+
+async def _microscope_body(req: Request) -> dict:
+    try:
+        b = await req.json()
+    except Exception:
+        raise ValueError("request body must be valid JSON") from None
+    if not isinstance(b, dict):
+        raise ValueError("request body must be a JSON object")
+    return b
+
+
+def _microscope_int(b: dict, key: str, lo: int, hi: int) -> int:
+    if key not in b or b[key] is None or isinstance(b[key], bool):
+        raise ValueError(f"missing or invalid integer field {key!r}")
+    val = b[key]
+    if isinstance(val, float) and not val.is_integer():
+        raise ValueError(f"field {key!r} must be an integer")
+    try:
+        iv = int(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"field {key!r} must be an integer") from None
+    if not (lo <= iv < hi):
+        raise ValueError(f"field {key!r}={iv} out of range [{lo}, {hi})")
+    return iv
+
+
+def _microscope_target_id(b: dict, default: str | None = None) -> str | None:
+    raw = b.get("target_id")
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ValueError("target_id must be a string")
+    tid = raw.strip()
+    if not tid:
+        return default
+    if tid == DONOR_ID:
+        return DONOR_ID
+    return sanitize_target_id(tid)
+
+
+def _microscope_finite_float(val, name: str) -> float:
+    import math
+
+    if isinstance(val, bool) or val is None:
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a finite number") from None
+    if not math.isfinite(fv):
+        raise ValueError(f"{name} must be finite")
+    return fv
+
+
+def _microscope_hidden(raw):
+    import torch
+
+    if not isinstance(raw, list) or len(raw) == 0:
+        raise ValueError("hidden must be a non-empty 1D or 2D list of finite numbers")
+    try:
+        raw_arr = np.asarray(raw)
+        if raw_arr.dtype == bool or raw_arr.dtype == object:
+            raise ValueError("hidden must contain numeric values")
+        arr = raw_arr.astype(np.float64, copy=False)
+    except (TypeError, ValueError):
+        raise ValueError("hidden must contain numeric values in a rectangular 1D or 2D array") from None
+    if arr.dtype == object or arr.ndim not in (1, 2) or arr.size == 0:
+        raise ValueError("hidden must be a non-empty 1D or 2D numeric array")
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    if arr.shape[0] > MICROSCOPE_MAX_HIDDEN_TOKENS:
+        raise ValueError(f"hidden exceeds max {MICROSCOPE_MAX_HIDDEN_TOKENS} token rows")
+    if arr.shape[1] < 1:
+        raise ValueError("hidden feature dimension must be >= 1")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("hidden contains NaN or infinite values")
+    return torch.from_numpy(arr.astype(np.float32, copy=False))
+
+
+def _donor_cartridge_or_extract(layer: int, n: int, target_id: str | None = None):
+    """Loads a cached cartridge or extracts (w_gate, w_up) from the live donor model."""
+    tid = target_id or DONOR_ID
+    cart = microscope_store.load_cartridge(tid, layer, n)
+    if cart is not None:
+        return cart
+    # Fold from an already-exported donor cartridge if present (needs zero donor weights).
+    if tid != DONOR_ID:
+        donor_cart = microscope_store.load_cartridge(DONOR_ID, layer, n)
+        if donor_cart is not None:
+            key = microscope_store.load_key(tid)
+            folded = donor_cart.fold(key)
+            with microscope_store._lock:
+                folded.save(microscope_store.cartridge_stem(tid, layer, n))
+            return folded
+    rt.ensure_loaded()
+    nm = names().get(f"L{layer}/N{n}", "")
+    microscope_store.export_cartridge(
+        layer=layer,
+        n=n,
+        donor_model_obj=rt.model,
+        donor_model_id=MODEL,
+        name=nm,
+        target_id=tid if tid != DONOR_ID else None,
+    )
+    return microscope_store.load_cartridge(tid, layer, n)
+
+
+@app.get("/api/microscope/targets")
+def microscope_targets():
+    """Fitted Plato's Keys under explorer/cache/microscope/ and any cached donor cartridges."""
+    targets = microscope_store.list_targets()
+    donor_carts = microscope_store.list_donor_cartridges()
+    return {
+        "ready": bool(targets),
+        "read_only": True,
+        "donor_model": MODEL,
+        "cache_dir": microscope_store.root,
+        "targets": targets,
+        "donor_cartridges": donor_carts,
+        "guidance": {
+            "read_only": READ_ONLY_NOTE,
+            "threshold_drift": THRESHOLD_DRIFT_NOTE,
+        },
+    }
+
+
+@app.post("/api/microscope/export")
+async def microscope_export(req: Request):
+    """Exports a Qwen3.5-4B neuron as a compact FP16 SwiGLUCartridge, optionally folded for a target."""
+    try:
+        b = await _microscope_body(req)
+        layer = _microscope_int(b, "layer", 0, ARCH["n_layers"])
+        n = _microscope_int(b, "n", 0, ARCH["inter"])
+        target_id = _microscope_target_id(b, default=None)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    nm = names().get(f"L{layer}/N{n}", "")
+    try:
+        def _do():
+            if target_id and target_id != DONOR_ID:
+                key = microscope_store.load_key(target_id)
+                if key.donor_layer != layer:
+                    raise ValueError(
+                        f"layer mismatch: neuron is L{layer}, target key {target_id!r} expects donor L{key.donor_layer}"
+                    )
+                existing_donor = microscope_store.load_cartridge(DONOR_ID, layer, n)
+                if existing_donor is not None:
+                    folded = existing_donor.fold(key)
+                    with microscope_store._lock:
+                        st_path, js_path = folded.save(microscope_store.cartridge_stem(target_id, layer, n))
+                        meta = folded.metadata_dict()
+                        meta["safetensors_path"], meta["json_path"] = st_path, js_path
+                        meta["file_bytes"] = os.path.getsize(st_path)
+                        return meta
+            rt.ensure_loaded()
+            return microscope_store.export_cartridge(
+                layer=layer,
+                n=n,
+                donor_model_obj=rt.model,
+                donor_model_id=MODEL,
+                name=nm,
+                target_id=target_id,
+            )
+
+        return await asyncio.to_thread(_do)
+    except FileNotFoundError as e:
+        return JSONResponse({"error": str(e)}, status_code=404)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except RuntimeError as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
+
+
+@app.post("/api/microscope/score")
+async def microscope_score(req: Request):
+    """Scores text (or supplied target hidden states) through a read-only neuron microscope."""
+    try:
+        b = await _microscope_body(req)
+        layer = _microscope_int(b, "layer", 0, ARCH["n_layers"])
+        n = _microscope_int(b, "n", 0, ARCH["inter"])
+        target_id = _microscope_target_id(b, default=DONOR_ID) or DONOR_ID
+        pole = b.get("pole", "+")
+        if pole not in ("+", "-"):
+            raise ValueError("pole must be '+' or '-'")
+        chat = bool(b.get("chat", False))
+        thr_in = _microscope_finite_float(b["threshold"], "threshold") if b.get("threshold") is not None else None
+        hidden_raw = b.get("hidden")
+        h_pre = _microscope_hidden(hidden_raw) if hidden_raw is not None else None
+        text_raw = b.get("text")
+        if h_pre is None:
+            if not isinstance(text_raw, str) or not text_raw.strip():
+                raise ValueError("provide non-empty text or hidden states to score")
+            if len(text_raw) > MICROSCOPE_MAX_TEXT_CHARS:
+                raise ValueError(f"text exceeds max {MICROSCOPE_MAX_TEXT_CHARS} characters")
+            text = text_raw
+        else:
+            text = text_raw if isinstance(text_raw, str) else ""
+        toks_in = b.get("tokens")
+        if toks_in is not None and not isinstance(toks_in, list):
+            raise ValueError("tokens must be a list of strings")
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    try:
+        def _do():
+            cart = _donor_cartridge_or_extract(layer, n, target_id)
+            key = microscope_store.load_key(target_id) if (target_id != DONOR_ID and not cart.folded) else None
+            scope = NeuronMicroscope(cart, key=key)
+            thr = thr_in if thr_in is not None else (
+                float(cart.calibration["threshold"]) if isinstance(cart.calibration, dict) and "threshold" in cart.calibration else None
+            )
+            if h_pre is not None:
+                expected_d = key.d_tgt if (key is not None and not cart.folded) else cart.d
+                if h_pre.shape[1] != expected_d:
+                    raise ValueError(f"hidden dim mismatch: got {h_pre.shape[1]}, expected {expected_d}")
+                h_seq = h_pre
+                if toks_in and len(toks_in) == h_seq.shape[0]:
+                    units = [(str(tk), [i]) for i, tk in enumerate(toks_in)]
+                else:
+                    units = [(f"tok_{i}", [i]) for i in range(h_seq.shape[0])]
+            elif target_id == DONOR_ID:
+                rt.ensure_loaded()
+                with rt.lock:
+                    h_seq, units = microscope_store.capture_target_hidden(
+                        MODEL, layer, text, chat=chat, model_and_tok=(rt.model, rt.tok, rt.dev)
+                    )
+            else:
+                tgt_model = cart.target_model or microscope_store.load_key(target_id).target_model
+                tgt_layer = cart.target_layer if cart.target_layer is not None else microscope_store.load_key(target_id).target_layer
+                h_seq, units = microscope_store.capture_target_hidden(tgt_model, tgt_layer, text, chat=chat)
+            return scope.score_tokens(h_seq, units, neuron_pos=0, threshold=thr, pole=pole)
+
+        return await asyncio.to_thread(_do)
+    except FileNotFoundError as e:
+        return JSONResponse({"error": str(e)}, status_code=404)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except RuntimeError as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
+
+
+@app.post("/api/microscope/calibrate")
+async def microscope_calibrate(req: Request):
+    """Finite-sample benign quantile threshold calibration (method='higher') for a neuron microscope."""
+    try:
+        b = await _microscope_body(req)
+        layer = _microscope_int(b, "layer", 0, ARCH["n_layers"])
+        n = _microscope_int(b, "n", 0, ARCH["inter"])
+        target_id = _microscope_target_id(b, default=DONOR_ID) or DONOR_ID
+        alpha = _microscope_finite_float(b.get("alpha", 0.01), "alpha")
+        if not (0.0 < alpha < 1.0):
+            raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+        pole = b.get("pole", "+")
+        if pole not in ("+", "-"):
+            raise ValueError("pole must be '+' or '-'")
+        chat = bool(b.get("chat", False))
+        save = bool(b.get("save", True))
+        scores_raw = b.get("scores")
+        texts_raw = b.get("texts")
+        scores_clean = None
+        texts_clean = None
+        if scores_raw is not None:
+            if not isinstance(scores_raw, list) or len(scores_raw) == 0:
+                raise ValueError("scores must be a non-empty list of finite numbers")
+            if len(scores_raw) > MICROSCOPE_MAX_CALIBRATE_SCORES:
+                raise ValueError(f"scores exceeds max {MICROSCOPE_MAX_CALIBRATE_SCORES} entries")
+            scores_clean = [_microscope_finite_float(x, "score") for x in scores_raw]
+        elif texts_raw is not None:
+            if not isinstance(texts_raw, list) or len(texts_raw) == 0:
+                raise ValueError("texts must be a non-empty list of strings")
+            if len(texts_raw) > MICROSCOPE_MAX_CALIBRATE_TEXTS:
+                raise ValueError(f"texts exceeds max {MICROSCOPE_MAX_CALIBRATE_TEXTS} entries")
+            texts_clean = []
+            for txt in texts_raw:
+                if not isinstance(txt, str) or not txt.strip():
+                    raise ValueError("every calibration text must be a non-empty string")
+                if len(txt) > MICROSCOPE_MAX_TEXT_CHARS:
+                    raise ValueError(f"calibration text exceeds max {MICROSCOPE_MAX_TEXT_CHARS} characters")
+                texts_clean.append(txt)
+        else:
+            raise ValueError("provide benign 'scores' or benign 'texts' for threshold calibration")
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    try:
+        def _do():
+            if scores_clean is not None:
+                vals = scores_clean
+            else:
+                cart = _donor_cartridge_or_extract(layer, n, target_id)
+                key = microscope_store.load_key(target_id) if (target_id != DONOR_ID and not cart.folded) else None
+                scope = NeuronMicroscope(cart, key=key)
+                vals = []
+                for txt in texts_clean:
+                    if target_id == DONOR_ID:
+                        rt.ensure_loaded()
+                        with rt.lock:
+                            h_seq, _ = microscope_store.capture_target_hidden(
+                                MODEL, layer, txt, chat=chat, model_and_tok=(rt.model, rt.tok, rt.dev)
+                            )
+                    else:
+                        tgt_model = cart.target_model or microscope_store.load_key(target_id).target_model
+                        tgt_layer = cart.target_layer if cart.target_layer is not None else microscope_store.load_key(target_id).target_layer
+                        h_seq, _ = microscope_store.capture_target_hidden(tgt_model, tgt_layer, txt, chat=chat)
+                    acts = scope.score_hidden(h_seq)[:, 0]
+                    vals.append(float(acts.max().item()) if pole == "+" else float(acts.min().item()))
+
+            cal = calibrate_benign_threshold(vals, alpha=alpha, pole=pole)
+            saved = microscope_store.save_calibration(target_id, layer, n, cal) if save else False
+            return {
+                "donor_layer": layer,
+                "neuron": n,
+                "target_id": target_id,
+                "saved": saved,
+                **cal,
+            }
+
+        return await asyncio.to_thread(_do)
+    except FileNotFoundError as e:
+        return JSONResponse({"error": str(e)}, status_code=404)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except RuntimeError as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
 
 
 @app.get("/api/status")
